@@ -8,18 +8,20 @@ from PyQt6.QtWidgets import (
     QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QGridLayout,
     QPushButton, QLabel, QLineEdit, QSpinBox, QTextEdit,
     QGroupBox, QFileDialog, QMessageBox, QProgressBar, QComboBox,
-    QFrame, QApplication
+    QFrame, QApplication, QGraphicsOpacityEffect
 )
 from .ecommerce_dialog import EcommerceImageTypeDialog
+from .creative_dialog import CreativeDialog
 from .login_dialog import LoginDialog
 from .profile_dialog import ProfileDialog
 from .user_info_widget import UserInfoWidget
-from PyQt6.QtCore import Qt, QThread, pyqtSignal, QTimer
-from PyQt6.QtGui import QIcon, QPixmap
+from PyQt6.QtCore import Qt, QThread, pyqtSignal, QTimer, QPropertyAnimation, QEasingCurve
+from PyQt6.QtGui import QIcon, QPixmap, QColor, QPalette
 
 from ..utils.config_utils import ConfigManager
 from ..utils.image_utils import is_valid_image, create_thumbnail, base64_to_image
 from ..utils.file_utils import clean_temp_files, get_temp_file_path
+from ..utils.animation_utils import AnimationUtils
 from ..core.storage import StorageManager
 from ..core.api_client import ImageGenerationClient
 from ..core.ai_assistant import AIAssistant
@@ -124,7 +126,9 @@ class MainWindow(QMainWindow):
         self.generated_images = []
         
         # 设置窗口属性
-        self.setWindowTitle("AIPaint Banana")
+        config = self.config_manager.get_config()
+        project_name = config.get('project', {}).get('name', 'AIPaint Banana')
+        self.setWindowTitle(project_name)
         self.setMinimumSize(1280, 900)
         self.resize(1280, 900)
         
@@ -197,7 +201,9 @@ class MainWindow(QMainWindow):
         header_layout.addSpacing(10)
         
         # 创建标题标签
-        title_label = QLabel("AIPaint Banana")
+        config = self.config_manager.get_config()
+        project_name = config.get('project', {}).get('name', 'AIPaint Banana')
+        title_label = QLabel(project_name)
         title_label.setStyleSheet("font-size: 20px; font-weight: bold; color: #2196F3;")
         header_layout.addWidget(title_label)
         
@@ -376,36 +382,6 @@ class MainWindow(QMainWindow):
         # 添加第二行按钮到创意布局
         creative_layout.addLayout(img_creative_layout)
         
-        # 创建第三行按钮（文件名相关）
-        filename_layout = QHBoxLayout()
-        
-        # 创建添加文件名到提示词按钮
-        self.add_filenames_button = QPushButton("📝 添加图片文件名到提示词")
-        self.add_filenames_button.setStyleSheet("""
-            QPushButton {
-                background-color: #3F51B5;
-                color: white;
-                border-radius: 4px;
-                padding: 8px 15px;
-                font-weight: bold;
-            }
-            QPushButton:hover {
-                background-color: #303F9F;
-            }
-            QPushButton:pressed {
-                background-color: #283593;
-            }
-            QPushButton:disabled {
-                background-color: #C5CAE9;
-                color: #E0E0E0;
-            }
-        """)
-        self.add_filenames_button.clicked.connect(self.add_filenames_to_prompt)
-        self.add_filenames_button.setEnabled(False)  # 初始禁用，等有图片上传后启用
-        filename_layout.addWidget(self.add_filenames_button)
-        
-        # 添加第三行按钮到创意布局
-        creative_layout.addLayout(filename_layout)
         
         # 设置创意组布局
         creative_group.setLayout(creative_layout)
@@ -750,6 +726,12 @@ class MainWindow(QMainWindow):
         self.progress_bar.setValue(0)
         self.progress_bar.setMinimumWidth(400)  # 设置最小宽度
         self.progress_bar.setFixedHeight(12)
+        
+        # 创建进度条动画
+        self.progress_animation = QPropertyAnimation(self.progress_bar, b"value")
+        self.progress_animation.setDuration(300)  # 300ms动画时间
+        self.progress_animation.setEasingCurve(QEasingCurve.Type.OutCubic)
+        
         self.progress_bar.setStyleSheet("""
             QProgressBar {
                 border: none;
@@ -856,15 +838,37 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "警告", f"只能再上传{remaining}张图片，已选择{len(file_paths)}张")
             file_paths = file_paths[:remaining]
         
+        # 更新状态文本
+        self.status_label.setText("正在上传图片到服务器...")
+        self.status_label.setStyleSheet("font-size: 14px; color: #2196F3;")
+        
         # 处理每张图片
-        for file_path in file_paths:
+        for i, file_path in enumerate(file_paths):
             # 验证图片
             if not is_valid_image(file_path):
                 QMessageBox.warning(self, "警告", f"无效的图片文件: {os.path.basename(file_path)}")
                 continue
             
+            # 更新进度
+            progress = int((i / len(file_paths)) * 100)
+            self.progress_bar.setValue(progress)
+            
+            # 上传图片到服务器并获取URL
+            image_url = self.storage_manager.upload_image(file_path)
+            
+            if not image_url:
+                QMessageBox.warning(self, "警告", f"上传图片失败: {os.path.basename(file_path)}")
+                continue
+            
+            # 创建图片信息字典，包含本地路径和服务器URL
+            image_info = {
+                'local_path': file_path,
+                'server_url': image_url,
+                'filename': os.path.basename(file_path)
+            }
+            
             # 添加到上传图片列表
-            self.uploaded_images.append(file_path)
+            self.uploaded_images.append(image_info)
             
             # 创建缩略图
             thumbnail = self.upload_scroll_area.add_thumbnail(image_path=file_path)
@@ -872,7 +876,17 @@ class MainWindow(QMainWindow):
             # 连接信号 - 使用functools.partial来正确捕获变量
             from functools import partial
             thumbnail.doubleClicked.connect(partial(self.preview_image, image_path=file_path))
-            thumbnail.delete_requested.connect(partial(self.delete_uploaded_image, thumbnail, file_path))
+            thumbnail.delete_requested.connect(partial(self.delete_uploaded_image, thumbnail, image_info))
+        
+        # 完成上传
+        self.progress_bar.setValue(100)
+        self.status_label.setText(f"成功上传{len([info for info in self.uploaded_images if isinstance(info, dict)])}张图片")
+        self.status_label.setStyleSheet("font-size: 14px; color: #4CAF50;")
+        
+        # 2秒后恢复状态
+        QTimer.singleShot(2000, lambda: self.status_label.setText("准备就绪"))
+        QTimer.singleShot(2000, lambda: self.status_label.setStyleSheet("font-size: 14px; color: #555;"))
+        QTimer.singleShot(2000, lambda: self.progress_bar.setValue(0))
         
         # 更新图片计数和模式
         self.update_image_count()
@@ -883,22 +897,33 @@ class MainWindow(QMainWindow):
         count = len(self.uploaded_images)
         self.image_count_label.setText(f"已上传: {count}/6")
         
-        # 根据是否有上传图片来启用/禁用基于图片的创意生成按钮、文件名添加按钮和电商图片创意按钮
+        # 根据是否有上传图片来启用/禁用基于图片的创意生成按钮和电商图片创意按钮
         has_images = count > 0
         self.image_ideas_button.setEnabled(has_images)
-        self.add_filenames_button.setEnabled(has_images)
         self.ecommerce_button.setEnabled(has_images)
     
-    def delete_uploaded_image(self, thumbnail, image_path):
+    def delete_uploaded_image(self, thumbnail, image_info):
         """删除上传的图片
         
         Args:
             thumbnail: 缩略图小部件
-            image_path: 图片路径
+            image_info: 图片信息字典或图片路径（兼容旧格式）
         """
+        # 兼容处理：如果传入的是字符串路径，转换为字典格式
+        if isinstance(image_info, str):
+            # 查找对应的图片信息
+            for info in self.uploaded_images:
+                if isinstance(info, dict) and info['local_path'] == image_info:
+                    image_info = info
+                    break
+                elif info == image_info:
+                    # 旧格式，直接移除
+                    self.uploaded_images.remove(image_info)
+                    break
+        
         # 从列表中移除
-        if image_path in self.uploaded_images:
-            self.uploaded_images.remove(image_path)
+        if image_info in self.uploaded_images:
+            self.uploaded_images.remove(image_info)
         
         # 移除缩略图
         self.upload_scroll_area.remove_thumbnail(thumbnail)
@@ -976,12 +1001,20 @@ class MainWindow(QMainWindow):
         self.status_label.setStyleSheet("font-size: 14px; color: #2196F3;")
         
         try:
-            # 上传图片到对象存储获取URL
-            self.status_label.setText("正在上传图片进行分析...")
-            image_urls = self.storage_manager.upload_images(self.uploaded_images)
+            # 从已上传的图片中提取URL
+            image_urls = []
+            for image_info in self.uploaded_images:
+                if isinstance(image_info, dict):
+                    # 新格式：字典包含server_url
+                    image_urls.append(image_info['server_url'])
+                else:
+                    # 旧格式：直接是路径，需要上传
+                    url = self.storage_manager.upload_image(image_info)
+                    if url:
+                        image_urls.append(url)
             
             if not image_urls:
-                self.status_label.setText("上传图片失败，请检查存储配置")
+                self.status_label.setText("没有可用的图片URL")
                 self.status_label.setStyleSheet("font-size: 14px; color: #f44336;")
                 self.image_ideas_button.setEnabled(True)
                 return
@@ -1023,44 +1056,31 @@ class MainWindow(QMainWindow):
     
     def get_creative_ideas(self):
         """获取AI创意建议"""
-        # 获取当前提示词作为主题
-        theme = self.prompt_edit.toPlainText().strip()
+        # 创建创意建议对话框
+        dialog = CreativeDialog(self, self.ai_assistant)
         
-        if not theme:
-            # 如果没有输入提示词，使用默认主题
-            theme = "创意绘画"
+        # 连接信号
+        dialog.prompt_generated.connect(self.apply_creative_prompt)
         
-        # 更新状态文本
-        self.status_label.setText("正在获取创意建议，请稍候...")
-        self.status_label.setStyleSheet("font-size: 14px; color: #2196F3;")
+        # 显示对话框
+        dialog.exec()
+    
+    def apply_creative_prompt(self, prompt):
+        """应用生成的创意提示词
         
-        # 禁用按钮，防止重复点击
-        self.optimize_button.setEnabled(False)
-        self.suggest_button.setEnabled(False)
+        Args:
+            prompt: 生成的提示词
+        """
+        # 将生成的提示词填入输入框
+        self.prompt_edit.setPlainText(prompt)
         
-        try:
-            # 调用AI辅助获取创意建议
-            ideas = self.ai_assistant.generate_creative_ideas(theme, 3)
-            
-            if ideas and len(ideas) > 0:
-                # 直接使用第一个创意建议
-                self.prompt_edit.setPlainText(ideas[0])
-                self.status_label.setText("已应用创意建议")
-                self.status_label.setStyleSheet("font-size: 14px; color: #4CAF50;")
-            else:
-                self.status_label.setText("获取创意建议失败，请检查API配置")
-                self.status_label.setStyleSheet("font-size: 14px; color: #f44336;")
-        except Exception as e:
-            self.status_label.setText(f"获取创意建议出错: {str(e)}")
-            self.status_label.setStyleSheet("font-size: 14px; color: #f44336;")
-        finally:
-            # 恢复按钮状态
-            self.optimize_button.setEnabled(True)
-            self.suggest_button.setEnabled(True)
-            
-            # 2秒后恢复状态文本
-            QTimer.singleShot(2000, lambda: self.status_label.setText("准备就绪"))
-            QTimer.singleShot(2000, lambda: self.status_label.setStyleSheet("font-size: 14px; color: #555;"))
+        # 显示成功消息
+        self.status_label.setText("已应用AI创意建议")
+        self.status_label.setStyleSheet("font-size: 14px; color: #4CAF50;")
+        
+        # 2秒后恢复状态文本
+        QTimer.singleShot(2000, lambda: self.status_label.setText("准备就绪"))
+        QTimer.singleShot(2000, lambda: self.status_label.setStyleSheet("font-size: 14px; color: #555;"))
     
     # 不再需要单独的use_creative_idea方法，已直接应用创意建议
     
@@ -1133,15 +1153,20 @@ class MainWindow(QMainWindow):
         
         try:
             if mode == "图生图":
-                # 更新状态文本
-                self.status_label.setText("正在上传图片到服务器...")
-                
-                # 上传图片到对象存储
-                self.progress_bar.setValue(10)
-                image_urls = self.storage_manager.upload_images(self.uploaded_images)
+                # 从已上传的图片中提取URL
+                image_urls = []
+                for image_info in self.uploaded_images:
+                    if isinstance(image_info, dict):
+                        # 新格式：字典包含server_url
+                        image_urls.append(image_info['server_url'])
+                    else:
+                        # 旧格式：直接是路径，需要上传
+                        url = self.storage_manager.upload_image(image_info)
+                        if url:
+                            image_urls.append(url)
                 
                 if not image_urls:
-                    QMessageBox.warning(self, "警告", "上传图片失败，请检查存储配置")
+                    QMessageBox.warning(self, "警告", "没有可用的图片URL")
                     self.generate_button.setEnabled(True)
                     self.progress_bar.setValue(0)
                     self.status_label.setText("准备就绪")
@@ -1188,7 +1213,10 @@ class MainWindow(QMainWindow):
         Args:
             value: 进度值 (0-100)
         """
-        self.progress_bar.setValue(value)
+        # 使用AnimationUtils更新进度条
+        self.progress_animation.setStartValue(self.progress_bar.value())
+        self.progress_animation.setEndValue(value)
+        self.progress_animation.start()
         
         # 根据进度更新状态文本
         if value < 30:
@@ -1325,7 +1353,12 @@ class MainWindow(QMainWindow):
         
         # 更新状态文本
         self.status_label.setText(f"生成失败: {error_msg}")
-        self.status_label.setStyleSheet("font-size: 14px; color: #f44336;")
+        
+        # 为错误提示添加颜色过渡动画
+        from PyQt6.QtGui import QColor
+        start_color = QColor(244, 67, 54)  # #f44336
+        end_color = QColor(200, 0, 0)      # 深红色
+        AnimationUtils.color_transition(self.status_label, start_color, end_color, 1000)
     
     def update_resolution_by_aspect_ratio(self):
         """根据选择的宽高比更新分辨率选项"""
@@ -1366,24 +1399,35 @@ class MainWindow(QMainWindow):
     
     def toggle_theme(self):
         """切换主题"""
-        # 切换主题
-        if self.current_theme == 'light':
-            self.current_theme = 'dark'
-            self.theme_button.setIcon(QIcon("resources/light_mode.png"))
-            self.theme_button.setToolTip("切换到浅色主题")
-        else:
-            self.current_theme = 'light'
-            self.theme_button.setIcon(QIcon("resources/dark_mode.png"))
-            self.theme_button.setToolTip("切换到深色主题")
+        # 使用AnimationUtils实现淡出动画
+        fade_out_anim = AnimationUtils.fade_out(self, 200)
+        
+        # 连接淡出完成信号到主题切换
+        def switch_theme():
+            # 切换主题
+            if self.current_theme == 'light':
+                self.current_theme = 'dark'
+                self.theme_button.setIcon(QIcon("resources/light_mode.png"))
+                self.theme_button.setToolTip("切换到浅色主题")
+            else:
+                self.current_theme = 'light'
+                self.theme_button.setIcon(QIcon("resources/dark_mode.png"))
+                self.theme_button.setToolTip("切换到深色主题")
+                
+            # 保存配置
+            self.config_manager.set_config('ui.theme', self.current_theme)
             
-        # 保存配置
-        self.config_manager.set_config('ui.theme', self.current_theme)
+            # 应用主题
+            self.apply_theme()
+            
+            # 使用AnimationUtils实现淡入动画
+            fade_in_anim = AnimationUtils.fade_in(self, 200)
+            
+            # 显示提示
+            self.status_label.setText(f"已切换到{self.current_theme == 'dark' and '深色' or '浅色'}主题")
         
-        # 应用主题
-        self.apply_theme()
-        
-        # 显示提示
-        self.status_label.setText(f"已切换到{self.current_theme == 'dark' and '深色' or '浅色'}主题")
+        # 连接淡出完成信号
+        fade_out_anim.finished.connect(switch_theme)
     
     def apply_theme(self):
         """应用主题"""
@@ -1721,16 +1765,38 @@ class MainWindow(QMainWindow):
         if len(image_files) > remaining:
             QMessageBox.warning(self, "警告", f"只能再上传{remaining}张图片，已选择{len(image_files)}张")
             image_files = image_files[:remaining]
+
+        # 更新状态文本
+        self.status_label.setText("正在上传拖拽的图片到服务器...")
+        self.status_label.setStyleSheet("font-size: 14px; color: #2196F3;")
         
         # 处理每张图片
-        for file_path in image_files:
+        for i, file_path in enumerate(image_files):
             # 验证图片
             if not is_valid_image(file_path):
                 QMessageBox.warning(self, "警告", f"无效的图片文件: {os.path.basename(file_path)}")
                 continue
             
+            # 更新进度
+            progress = int((i / len(image_files)) * 100)
+            self.progress_bar.setValue(progress)
+            
+            # 上传图片到服务器并获取URL
+            image_url = self.storage_manager.upload_image(file_path)
+            
+            if not image_url:
+                QMessageBox.warning(self, "警告", f"上传图片失败: {os.path.basename(file_path)}")
+                continue
+            
+            # 创建图片信息字典，包含本地路径和服务器URL
+            image_info = {
+                'local_path': file_path,
+                'server_url': image_url,
+                'filename': os.path.basename(file_path)
+            }
+            
             # 添加到上传图片列表
-            self.uploaded_images.append(file_path)
+            self.uploaded_images.append(image_info)
             
             # 创建缩略图
             thumbnail = self.upload_scroll_area.add_thumbnail(image_path=file_path)
@@ -1738,7 +1804,17 @@ class MainWindow(QMainWindow):
             # 连接信号 - 使用functools.partial来正确捕获变量
             from functools import partial
             thumbnail.doubleClicked.connect(partial(self.preview_image, image_path=file_path))
-            thumbnail.delete_requested.connect(partial(self.delete_uploaded_image, thumbnail, file_path))
+            thumbnail.delete_requested.connect(partial(self.delete_uploaded_image, thumbnail, image_info))
+        
+        # 完成上传
+        self.progress_bar.setValue(100)
+        self.status_label.setText(f"成功上传{len([info for info in self.uploaded_images if isinstance(info, dict)])}张图片")
+        self.status_label.setStyleSheet("font-size: 14px; color: #4CAF50;")
+        
+        # 2秒后恢复状态
+        QTimer.singleShot(2000, lambda: self.status_label.setText("准备就绪"))
+        QTimer.singleShot(2000, lambda: self.status_label.setStyleSheet("font-size: 14px; color: #555;"))
+        QTimer.singleShot(2000, lambda: self.progress_bar.setValue(0))
         
         # 更新图片计数和模式
         self.update_image_count()
@@ -1773,11 +1849,16 @@ class MainWindow(QMainWindow):
         # 创建电商图片类型选择对话框
         dialog = EcommerceImageTypeDialog(self)
         
-        # 连接信号
-        dialog.type_selected.connect(self.generate_ecommerce_image_ideas)
+        # 连接信号 - 选择类型后立即关闭对话框并开始生成
+        dialog.type_selected.connect(self.start_ecommerce_generation)
         
-        # 显示对话框
+        # 显示对话框（模态，选择后自动关闭）
         dialog.exec()
+    
+    def start_ecommerce_generation(self, ecommerce_type):
+        """开始电商图片创意生成（异步）"""
+        # 使用QTimer.singleShot来异步执行生成过程
+        QTimer.singleShot(0, lambda: self.generate_ecommerce_image_ideas(ecommerce_type))
     
     def generate_ecommerce_image_ideas(self, ecommerce_type):
         """根据选择的电商图片类型生成创意
@@ -1788,87 +1869,65 @@ class MainWindow(QMainWindow):
         # 禁用按钮，防止重复点击
         self.ecommerce_button.setEnabled(False)
         
-        # 更新状态信息
+        # 更新状态信息和进度条
         self.status_label.setText(f"正在生成{ecommerce_type}类型的电商图片创意...")
         self.status_label.setStyleSheet("font-size: 14px; color: #2196F3;")
+        self.progress_bar.setValue(10)
         
         try:
-            # 上传图片到对象存储获取URL
-            self.status_label.setText("正在上传产品图片进行分析...")
-            image_urls = self.storage_manager.upload_images(self.uploaded_images)
+            # 从已上传的图片中提取URL
+            image_urls = []
+            for image_info in self.uploaded_images:
+                if isinstance(image_info, dict):
+                    # 新格式：字典包含server_url
+                    image_urls.append(image_info['server_url'])
+                else:
+                    # 旧格式：直接是路径，需要上传
+                    url = self.storage_manager.upload_image(image_info)
+                    if url:
+                        image_urls.append(url)
             
             if not image_urls:
-                self.status_label.setText("上传图片失败，请检查存储配置")
+                self.status_label.setText("没有可用的图片URL")
                 self.status_label.setStyleSheet("font-size: 14px; color: #f44336;")
+                self.progress_bar.setValue(0)
                 self.ecommerce_button.setEnabled(True)
                 return
             
-            # 更新状态信息
+            # 更新进度和状态信息
+            self.progress_bar.setValue(30)
             self.status_label.setText(f"正在分析产品图片，生成{ecommerce_type}类型创意...")
             
             # 调用AI助手生成电商图片创意
+            self.progress_bar.setValue(50)
             creative_prompt = self.ai_assistant.generate_image_based_ideas(image_urls, ecommerce_type)
             
             if creative_prompt:
                 # 将生成的创意提示词填入输入框
                 self.prompt_edit.setPlainText(creative_prompt)
                 
-                # 显示成功信息
+                # 显示成功信息和完成进度
+                self.progress_bar.setValue(100)
                 success_message = f"已生成{ecommerce_type}类型的电商图片创意提示词"
                 self.status_label.setText(success_message)
                 self.status_label.setStyleSheet("font-size: 14px; color: #4CAF50;")
             else:
+                self.progress_bar.setValue(0)
                 self.status_label.setText("生成电商图片创意失败，请检查API配置")
                 self.status_label.setStyleSheet("font-size: 14px; color: #f44336;")
         except Exception as e:
+            self.progress_bar.setValue(0)
             self.status_label.setText(f"生成电商图片创意出错: {str(e)}")
             self.status_label.setStyleSheet("font-size: 14px; color: #f44336;")
         finally:
             # 恢复按钮状态
             self.ecommerce_button.setEnabled(True)
             
-            # 2秒后恢复状态文本
+            # 2秒后恢复状态文本和进度条
             QTimer.singleShot(2000, lambda: self.status_label.setText("准备就绪"))
             QTimer.singleShot(2000, lambda: self.status_label.setStyleSheet("font-size: 14px; color: #555;"))
+            QTimer.singleShot(2000, lambda: self.progress_bar.setValue(0))
     
-    def add_filenames_to_prompt(self):
-        """将上传图片的文件名添加到提示词中"""
-        if not self.uploaded_images:
-            QMessageBox.warning(self, "警告", "请先上传图片")
-            return
-        
-        # 获取当前提示词
-        current_prompt = self.prompt_edit.toPlainText().strip()
-        
-        # 准备文件名列表
-        filenames = []
-        for image_path in self.uploaded_images:
-            # 获取文件名（不含路径和扩展名）
-            file_name = os.path.basename(image_path)
-            name_without_ext, _ = os.path.splitext(file_name)
-            
-            # 将下划线替换为空格，使文件名更易读
-            name_without_ext = name_without_ext.replace('_', ' ')
-            filenames.append(name_without_ext)
-        
-        # 构建新的提示词
-        if current_prompt:
-            # 如果已有提示词，则在末尾添加文件名
-            new_prompt = current_prompt + "\n\n图片参考: " + ", ".join(filenames)
-        else:
-            # 如果没有提示词，则直接使用文件名
-            new_prompt = "图片参考: " + ", ".join(filenames)
-        
-        # 设置新的提示词
-        self.prompt_edit.setPlainText(new_prompt)
-        
-        # 显示成功消息
-        self.status_label.setText("已添加图片文件名到提示词")
-        self.status_label.setStyleSheet("font-size: 14px; color: #4CAF50;")
-        
-        # 2秒后恢复状态文本
-        QTimer.singleShot(2000, lambda: self.status_label.setText("准备就绪"))
-        QTimer.singleShot(2000, lambda: self.status_label.setStyleSheet("font-size: 14px; color: #555;"))
     
     def export_images(self):
         """导出所有生成的图片"""

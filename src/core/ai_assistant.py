@@ -5,7 +5,8 @@ from ..utils.prompt_utils import PromptManager
 from ..data.prompts import (
     OPTIMIZE_PROMPT_SYSTEM, CREATIVE_IDEAS_SYSTEM, 
     IMAGE_BASED_IDEAS_SYSTEM_SINGLE, IMAGE_BASED_IDEAS_SYSTEM_MULTIPLE,
-    ECOMMERCE_IMAGE_SYSTEM, TRANSLATION_SYSTEM, USER_PROMPTS
+    ECOMMERCE_IMAGE_SYSTEM, TRANSLATION_SYSTEM, USER_PROMPTS,
+    get_system_prompt, get_user_prompt, validate_prompt_type
 )
 
 class AIAssistant:
@@ -35,8 +36,9 @@ class AIAssistant:
         Returns:
             str: 优化后的提示词（中文）
         """
-        prompt = USER_PROMPTS['optimize_prompt'].format(original_prompt=original_prompt)
-        return self._call_ai_model(prompt, OPTIMIZE_PROMPT_SYSTEM)
+        prompt = get_user_prompt('optimize_prompt', original_prompt=original_prompt)
+        system_prompt = get_system_prompt('optimize')
+        return self._call_ai_model(prompt, system_prompt)
     
     def generate_creative_ideas(self, theme, count=3):
         """生成创意建议
@@ -48,8 +50,9 @@ class AIAssistant:
         Returns:
             list: 创意建议列表（中文）
         """
-        prompt = USER_PROMPTS['creative_ideas'].format(theme=theme, count=count)
-        result = self._call_ai_model(prompt, CREATIVE_IDEAS_SYSTEM)
+        prompt = get_user_prompt('creative_ideas', theme=theme, count=count)
+        system_prompt = get_system_prompt('creative')
+        result = self._call_ai_model(prompt, system_prompt)
         if result:
             # 将结果分割为列表
             ideas = [idea.strip() for idea in result.strip().split('\n') if idea.strip()]
@@ -132,17 +135,19 @@ class AIAssistant:
         
         # 如果没有引号内的中文，直接翻译
         if not replacements:
-            prompt = USER_PROMPTS['translate'].format(text=text)
-            result = self._call_ai_model(prompt, TRANSLATION_SYSTEM)
+            prompt = get_user_prompt('translate', text=text)
+            system_prompt = get_system_prompt('translation')
+            result = self._call_ai_model(prompt, system_prompt)
             if result:
                 # 去除可能的引号和多余的空白
                 result = result.strip().strip('"\'')
             return result
         
         # 有引号内的中文，需要特殊处理
-        prompt = USER_PROMPTS['translate_with_placeholders'].format(text=text)
+        prompt = get_user_prompt('translate_with_placeholders', text=text)
+        system_prompt = get_system_prompt('translation')
         
-        result = self._call_ai_model(prompt, TRANSLATION_SYSTEM)
+        result = self._call_ai_model(prompt, system_prompt)
         if result:
             # 去除可能的引号和多余的空白
             result = result.strip().strip('"\'')
@@ -171,15 +176,15 @@ class AIAssistant:
         
         # 如果指定了电商图片类型，则生成电商图片创意
         if ecommerce_type:
-            system_prompt = ECOMMERCE_IMAGE_SYSTEM.replace("特定类型", f'"{ecommerce_type}"')
-            user_text = USER_PROMPTS['ecommerce_image'].format(type=ecommerce_type)
+            system_prompt = get_system_prompt('ecommerce').replace("特定类型", f'"{ecommerce_type}"')
+            user_text = get_user_prompt('ecommerce_image', type=ecommerce_type)
         # 根据图片数量调整提示词
         elif len(image_urls) == 1:
-            system_prompt = IMAGE_BASED_IDEAS_SYSTEM_SINGLE
-            user_text = USER_PROMPTS['image_based_single']
+            system_prompt = get_system_prompt('image_single')
+            user_text = get_user_prompt('image_based_single')
         else:
-            system_prompt = IMAGE_BASED_IDEAS_SYSTEM_MULTIPLE
-            user_text = USER_PROMPTS['image_based_multiple'].format(count=len(image_urls))
+            system_prompt = get_system_prompt('image_multiple')
+            user_text = get_user_prompt('image_based_multiple', count=len(image_urls))
         
         # 准备图片内容
         content = [
@@ -225,3 +230,24 @@ class AIAssistant:
     def update_config(self):
         """更新配置"""
         self.config = self.config_manager.get_config('api.text_ai')
+    
+    def get_prompt_info(self):
+        """获取所有提示词类型的信息
+        
+        Returns:
+            dict: 包含所有提示词类型信息的字典
+        """
+        from ..data.prompts import get_prompt_info
+        return get_prompt_info()
+    
+    def validate_prompt_type(self, prompt_type, is_system=True):
+        """验证提示词类型是否有效
+        
+        Args:
+            prompt_type: 提示词类型
+            is_system: 是否为系统提示词
+            
+        Returns:
+            bool: 类型是否有效
+        """
+        return validate_prompt_type(prompt_type, is_system)

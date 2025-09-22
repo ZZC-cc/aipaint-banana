@@ -2,8 +2,9 @@ import os
 import uuid
 import tos
 import hashlib
-import json
 from ..utils.config_utils import ConfigManager
+from ..utils.db_utils import DatabaseManager
+from .user_manager import UserManager
 
 class StorageManager:
     """对象存储管理类，负责上传图片到TOS"""
@@ -21,28 +22,11 @@ class StorageManager:
         self.config = config_manager.get_config('storage.tos')
         self.client = self._create_client()
         
-        # 图片缓存文件路径
-        self.cache_file = os.path.join(os.getcwd(), 'image_cache.json')
-        # 加载图片缓存
-        self.image_cache = self._load_image_cache()
+        # 数据库管理器
+        self.db_manager = DatabaseManager.get_instance()
+        # 用户管理器
+        self.user_manager = UserManager.get_instance()
         
-    def _load_image_cache(self):
-        """加载图片缓存"""
-        if os.path.exists(self.cache_file):
-            try:
-                with open(self.cache_file, 'r', encoding='utf-8') as f:
-                    return json.load(f)
-            except:
-                return {}
-        return {}
-    
-    def _save_image_cache(self):
-        """保存图片缓存"""
-        try:
-            with open(self.cache_file, 'w', encoding='utf-8') as f:
-                json.dump(self.image_cache, f, ensure_ascii=False, indent=2)
-        except:
-            pass
     
     def _get_file_hash(self, file_path):
         """计算文件哈希值"""
@@ -105,17 +89,26 @@ class StorageManager:
             print(f"文件不存在: {file_path}")
             return None
         
-        # 检查文件是否已经在缓存中
+        # 计算文件哈希值
         file_hash = self._get_file_hash(file_path)
-        if file_hash and file_hash in self.image_cache:
-            cached_info = self.image_cache[file_hash]
-            # 检查缓存文件是否仍然存在
-            if os.path.exists(cached_info['path']):
-                print(f"图片已存在，使用缓存URL: {cached_info['url']}")
-                return cached_info['url']
-            else:
-                # 缓存文件不存在，从缓存中移除
-                del self.image_cache[file_hash]
+        if not file_hash:
+            print(f"无法计算文件哈希值: {file_path}")
+            return None
+        
+        # 检查数据库记录（1小时内重复上传）
+        current_user = self.user_manager.get_current_user()
+        if current_user and self.db_manager.config:
+            user_id = current_user['id']
+            # 检查1小时内是否有相同的文件哈希记录
+            upload_record = self.db_manager.get_image_upload_record(user_id, file_hash)
+            if upload_record:
+                print(f"图片在1小时内已上传过，使用数据库URL: {upload_record['image_url']}")
+                # 更新上传次数
+                self.db_manager.add_image_upload_record(user_id, file_path, file_hash, 
+                                                       upload_record['image_url'], 
+                                                       upload_record['object_key'], 
+                                                       upload_record['file_size'])
+                return upload_record['image_url']
         
         # 如果未指定对象键名，则生成随机名称
         if object_key is None:
@@ -135,16 +128,14 @@ class StorageManager:
             url = f"https://{bucket_name}.{endpoint}/{object_key}"
             print(f"文件上传成功: {url}")
             
-            # 添加到缓存
-            if file_hash:
-                self.image_cache[file_hash] = {
-                    'path': file_path,
-                    'url': url,
-                    'object_key': object_key,
-                    'size': os.path.getsize(file_path),
-                    'timestamp': os.path.getmtime(file_path)
-                }
-                self._save_image_cache()
+            # 添加到数据库记录
+            current_user = self.user_manager.get_current_user()
+            if current_user and self.db_manager.config:
+                user_id = current_user['id']
+                file_size = os.path.getsize(file_path)
+                self.db_manager.add_image_upload_record(user_id, file_path, file_hash, 
+                                                       url, object_key, file_size)
+                print(f"图片记录已保存到数据库")
             
             return url
         except tos.exceptions.TosClientError as e:
@@ -178,16 +169,34 @@ class StorageManager:
         self.config = self.config_manager.get_config('storage.tos')
         self.client = self._create_client()
         
-    def clear_cache(self):
-        """清空图片缓存"""
-        self.image_cache = {}
-        self._save_image_cache()
-        print("图片缓存已清空")
-    
-    def get_cache_stats(self):
-        """获取缓存统计信息"""
-        return {
-            'total_images': len(self.image_cache),
-            'total_size': sum(info['size'] for info in self.image_cache.values()),
-            'saved_uploads': len(self.image_cache)  # 节省的上传次数
-        }
+    def get_upload_stats(self):
+        """获取上传统计信息"""
+        current_user = self.user_manager.get_current_user()
+        if not current_user or not self.db_manager.config:
+            return None
+            
+        try:
+            user_id = current_user['id']
+            # 查询用户的上传记录统计
+            sql = """
+            SELECT 
+                COUNT(*) as total_uploads,
+                SUM(upload_count) as total_count,
+                SUM(file_size) as total_size,
+                COUNT(DISTINCT file_hash) as unique_files
+            FROM image_upload_records 
+            WHERE user_id = %s
+            """
+            result = self.db_manager.execute_query(sql, (user_id,))
+            if result:
+                stats = result[0]
+                return {
+                    'total_uploads': stats['total_uploads'],
+                    'total_count': stats['total_count'] or 0,
+                    'total_size': stats['total_size'] or 0,
+                    'unique_files': stats['unique_files']
+                }
+        except Exception as e:
+            print(f"获取上传统计信息失败: {str(e)}")
+        
+        return None

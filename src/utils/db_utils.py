@@ -323,9 +323,47 @@ class DatabaseManager:
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
             """
             result = self.execute_update(sql)
+            
+            # 创建图片上传记录表
+            self.create_image_upload_records_table()
+            
             return result is not None
         except Exception as e:
             logger.error(f"创建生成记录表失败: {str(e)}")
+            return False
+    
+    def create_image_upload_records_table(self):
+        """创建图片上传记录表
+        
+        Returns:
+            bool: 表是否创建成功
+        """
+        try:
+            sql = """
+            CREATE TABLE IF NOT EXISTS image_upload_records (
+                id INT AUTO_INCREMENT PRIMARY KEY,
+                user_id INT NOT NULL,
+                file_path VARCHAR(500) NOT NULL,
+                file_hash VARCHAR(32) NOT NULL,
+                image_url VARCHAR(500) NOT NULL,
+                object_key VARCHAR(255) NOT NULL,
+                file_size BIGINT NOT NULL,
+                upload_count INT DEFAULT 1,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+                FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+                UNIQUE KEY idx_file_hash_user (file_hash, user_id),
+                INDEX idx_user_id (user_id),
+                INDEX idx_file_hash (file_hash),
+                INDEX idx_created_at (created_at),
+                INDEX idx_updated_at (updated_at)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+            """
+            result = self.execute_update(sql)
+            logger.info("已创建图片上传记录表")
+            return result is not None
+        except Exception as e:
+            logger.error(f"创建图片上传记录表失败: {str(e)}")
             return False
     
     def add_default_admin(self):
@@ -345,3 +383,65 @@ class DatabaseManager:
                 logger.info("已创建默认管理员账户: admin/admin123")
         except Exception as e:
             logger.error(f"添加默认管理员账户失败: {str(e)}")
+    
+    def get_image_upload_record(self, user_id, file_hash):
+        """获取图片上传记录
+        
+        Args:
+            user_id: 用户ID
+            file_hash: 文件哈希值
+            
+        Returns:
+            dict: 上传记录信息，如果不存在则返回None
+        """
+        try:
+            sql = """
+            SELECT * FROM image_upload_records 
+            WHERE user_id = %s AND file_hash = %s 
+            AND updated_at >= DATE_SUB(NOW(), INTERVAL 1 HOUR)
+            """
+            result = self.execute_query(sql, (user_id, file_hash))
+            return result[0] if result else None
+        except Exception as e:
+            logger.error(f"获取图片上传记录失败: {str(e)}")
+            return None
+    
+    def add_image_upload_record(self, user_id, file_path, file_hash, image_url, object_key, file_size):
+        """添加图片上传记录
+        
+        Args:
+            user_id: 用户ID
+            file_path: 文件路径
+            file_hash: 文件哈希值
+            image_url: 图片URL
+            object_key: 对象键名
+            file_size: 文件大小
+            
+        Returns:
+            int: 插入的记录ID
+        """
+        try:
+            # 先检查是否已存在记录
+            existing_record = self.get_image_upload_record(user_id, file_hash)
+            
+            if existing_record:
+                # 更新现有记录
+                sql = """
+                UPDATE image_upload_records 
+                SET upload_count = upload_count + 1, 
+                    updated_at = CURRENT_TIMESTAMP
+                WHERE id = %s
+                """
+                self.execute_update(sql, (existing_record['id'],))
+                return existing_record['id']
+            else:
+                # 插入新记录
+                sql = """
+                INSERT INTO image_upload_records 
+                (user_id, file_path, file_hash, image_url, object_key, file_size)
+                VALUES (%s, %s, %s, %s, %s, %s)
+                """
+                return self.execute_insert(sql, (user_id, file_path, file_hash, image_url, object_key, file_size))
+        except Exception as e:
+            logger.error(f"添加图片上传记录失败: {str(e)}")
+            return 0

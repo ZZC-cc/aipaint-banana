@@ -70,10 +70,16 @@ class EcommerceImageTypeDialog(QDialog):
         
         main_layout.addWidget(self.type_list)
         
-        # 创建按钮组
-        button_box = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
-        button_box.accepted.connect(self.accept_selection)
-        button_box.rejected.connect(self.reject)
+        # 创建按钮组 - 自定义按钮顺序和文本
+        button_box = QDialogButtonBox()
+        
+        # 创建取消按钮（左侧）
+        cancel_button = button_box.addButton("取消", QDialogButtonBox.ButtonRole.RejectRole)
+        cancel_button.clicked.connect(self.reject)
+        
+        # 创建确定按钮（右侧）
+        ok_button = button_box.addButton("确定", QDialogButtonBox.ButtonRole.AcceptRole)
+        ok_button.clicked.connect(self.accept_selection)
         
         main_layout.addWidget(button_box)
         
@@ -97,7 +103,8 @@ class EcommerceImageTypeDialog(QDialog):
         if current_item:
             # 获取选择的类型
             selected_type = current_item.data(Qt.ItemDataRole.UserRole)
-            # 发送信号
-            self.type_selected.emit(selected_type)
-            # 关闭对话框
+            # 先关闭对话框
             self.accept()
+            # 然后发送信号（使用QTimer确保对话框已关闭）
+            from PyQt6.QtCore import QTimer
+            QTimer.singleShot(0, lambda: self.type_selected.emit(selected_type))

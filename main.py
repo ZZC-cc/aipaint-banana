@@ -44,7 +44,12 @@ def main():
     
     # 创建应用
     app = QApplication(sys.argv)
-    app.setApplicationName("AIPaint Banana")
+    # 从配置文件获取项目名称
+    from src.utils.config_utils import ConfigManager
+    config_manager = ConfigManager()
+    config = config_manager.get_config()
+    project_name = config.get('project', {}).get('name', 'AIPaint Banana')
+    app.setApplicationName(project_name)
     
     # 设置应用图标
     icon_path = os.path.join('assets', 'icons', 'app_icon.png')

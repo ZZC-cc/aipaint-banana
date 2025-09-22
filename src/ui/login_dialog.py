@@ -123,7 +123,12 @@ class LoginDialog(QDialog):
             pass
         
         # 创建标题标签
-        title_label = QLabel("AIPaint Banana")
+        # 从配置文件获取项目名称
+        from ..utils.config_utils import ConfigManager
+        config_manager = ConfigManager()
+        config = config_manager.get_config()
+        project_name = config.get('project', {}).get('name', 'AIPaint Banana')
+        title_label = QLabel(project_name)
         title_label.setFont(QFont("", 18, QFont.Weight.Bold))
         title_label.setStyleSheet("color: #2196F3;")
         title_layout.addWidget(title_label, 1)
