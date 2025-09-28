@@ -65,7 +65,7 @@ def base64_to_image(base64_str, output_path=None):
     """将Base64编码转换为图片
     
     Args:
-        base64_str: Base64编码的图片数据
+        base64_str: Base64编码的图片数据（可能包含data:image/png;base64,前缀）
         output_path: 输出路径，如果为None则生成临时文件名
         
     Returns:
@@ -76,6 +76,16 @@ def base64_to_image(base64_str, output_path=None):
             temp_dir = os.path.join(os.getcwd(), 'temp')
             os.makedirs(temp_dir, exist_ok=True)
             output_path = os.path.join(temp_dir, f"{uuid.uuid4()}.png")
+        
+        # 清理base64字符串，去除可能的数据URI前缀
+        if base64_str.startswith('data:image/'):
+            # 找到base64,后面的部分
+            base64_str = base64_str.split('base64,', 1)[1] if 'base64,' in base64_str else base64_str
+        
+        # 确保base64字符串长度是4的倍数，否则添加padding
+        padding = len(base64_str) % 4
+        if padding:
+            base64_str += '=' * (4 - padding)
             
         img_data = base64.b64decode(base64_str)
         with open(output_path, 'wb') as f:

@@ -26,7 +26,10 @@ class ConfigDialog(QDialog):
         
         # 设置窗口图标
         try:
-            self.setWindowIcon(QIcon("resources/icon.png"))
+            import os
+            p = "resources/icon.png"
+            if os.path.exists(p):
+                self.setWindowIcon(QIcon(p))
         except:
             pass
         

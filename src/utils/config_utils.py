@@ -23,7 +23,8 @@ class ConfigManager:
         Args:
             config_path: 配置文件路径
         """
-        self.config_path = config_path
+        # 解析配置文件路径（兼容PyInstaller打包环境）
+        self.config_path = self._resolve_config_path(config_path)
         self.config = self._load_config()
         
         # 用户配置覆盖
@@ -39,6 +40,11 @@ class ConfigManager:
         if not os.path.exists(self.config_path):
             # 创建默认配置
             default_config = {
+                'project': {
+                    'name': 'AIPaint Banana',
+                    'version': '1.0.0',
+                    'description': 'AI绘画工具'
+                },
                 'api': {
                     'image_generation': {
                         'api_key': '',
@@ -90,6 +96,67 @@ class ConfigManager:
         except Exception as e:
             print(f"加载配置文件出错: {e}")
             return {}
+
+    def _resolve_config_path(self, config_path: str) -> str:
+        """解析配置文件路径，支持打包环境与环境变量覆盖
+
+        优先级（从高到低）：
+        1. 环境变量 CONFIG_PATH 指定的绝对/相对路径
+        2. 传入的 config_path 参数（绝对路径或相对路径）
+        3. 可执行文件同级目录中的 config.yaml（适配 PyInstaller --onefile）
+        4. 资源解包目录（sys._MEIPASS）中的 config.yaml
+        5. 当前工作目录下的 config.yaml（开发环境）
+        """
+        try:
+            # 1) 环境变量覆盖
+            env_path = os.environ.get('CONFIG_PATH')
+            if env_path and os.path.exists(env_path):
+                return env_path
+
+            # 2) 检查传入的 config_path 参数
+            if config_path and os.path.exists(config_path):
+                return config_path
+            
+            # 如果是相对路径，尝试在当前工作目录下查找
+            if config_path and not os.path.isabs(config_path):
+                abs_path = os.path.join(os.getcwd(), config_path)
+                if os.path.exists(abs_path):
+                    return abs_path
+
+            # 3) 可执行文件目录（打包后）
+            exe_dir = None
+            try:
+                import sys
+                if getattr(sys, 'frozen', False):  # PyInstaller onefile
+                    exe_dir = os.path.dirname(sys.executable)
+                else:
+                    exe_dir = os.path.dirname(os.path.abspath(__file__))
+            except Exception:
+                exe_dir = os.getcwd()
+
+            candidate_paths = []
+            if exe_dir:
+                candidate_paths.append(os.path.join(exe_dir, 'config.yaml'))
+
+            # 4) PyInstaller 临时解包目录
+            try:
+                import sys
+                if hasattr(sys, '_MEIPASS'):
+                    candidate_paths.append(os.path.join(sys._MEIPASS, 'config.yaml'))
+            except Exception:
+                pass
+
+            # 5) 当前工作目录
+            candidate_paths.append(os.path.join(os.getcwd(), 'config.yaml'))
+
+            for p in candidate_paths:
+                if os.path.exists(p):
+                    return p
+
+            # 默认返回传入名称（由后续逻辑创建默认配置）
+            return config_path
+        except Exception:
+            return config_path
     
     def save_config(self):
         """保存配置到文件"""

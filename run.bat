@@ -18,7 +18,8 @@ pip install -r requirements.txt
 
 REM 启动应用
 echo 启动应用...
-python main.py
+python main.py --config config_dev.yaml
+@REM python main.py
 
 REM 如果应用崩溃，保持窗口打开
 if %ERRORLEVEL% NEQ 0 (

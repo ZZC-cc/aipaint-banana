@@ -13,16 +13,24 @@ class UserManager:
     _instance = None
     
     @classmethod
-    def get_instance(cls):
-        """获取单例实例"""
+    def get_instance(cls, config_path=None):
+        """获取单例实例
+        
+        Args:
+            config_path: 配置文件路径，如果为None则使用默认配置
+        """
         if cls._instance is None:
-            cls._instance = UserManager()
+            cls._instance = UserManager(config_path=config_path)
         return cls._instance
-    
-    def __init__(self):
-        """初始化用户管理器"""
-        self.db_manager = DatabaseManager.get_instance()
-        self.config_manager = ConfigManager()
+
+    def __init__(self, config_path=None):
+        """初始化用户管理器
+        
+        Args:
+            config_path: 配置文件路径，如果为None则使用默认配置
+        """
+        self.db_manager = DatabaseManager.get_instance(config_path=config_path)
+        self.config_manager = ConfigManager(config_path=config_path)
         self.current_user = None
     
     def login(self, username, password):
@@ -120,6 +128,16 @@ class UserManager:
             bool: 是否已登录
         """
         return self.current_user is not None
+
+    def is_admin(self):
+        """检查当前用户是否为管理员
+        
+        Returns:
+            bool: 是否为管理员
+        """
+        if not self.current_user:
+            return False
+        return self.current_user.get('username') == 'admin'
     
     def get_user_by_id(self, user_id):
         """根据ID获取用户

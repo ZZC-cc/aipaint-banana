@@ -43,6 +43,9 @@ logs/
 # Config files with sensitive data
 config.yaml
 config.yaml.bak
+config.enc
+config.key
+config_dev.yaml
 
 # Temporary files
 temp/
@@ -50,6 +53,7 @@ temp/
 
 # Build artifacts
 build/
+dist_secure/
 AIDraw.spec
 
 # Image cache
@@ -64,3 +68,19 @@ Thumbs.db
 
 # Project specific
 app.log
+update_info.txt
+
+# Windows executables
+*.exe
+
+# Backup files
+*.bak
+*.backup
+
+# Release packages
+*.zip
+*.tar.gz
+
+# Development files
+*.dev
+*.local

@@ -49,7 +49,10 @@ class ProfileDialog(QDialog):
         
         # 设置窗口图标
         try:
-            self.setWindowIcon(QIcon("resources/icon.png"))
+            import os
+            p = "resources/icon.png"
+            if os.path.exists(p):
+                self.setWindowIcon(QIcon(p))
         except:
             pass
         
@@ -173,6 +176,9 @@ class ProfileDialog(QDialog):
         avatar_buttons_layout.setContentsMargins(0, 0, 0, 0)
         avatar_buttons_layout.setSpacing(12)
         
+        # 添加一个占位符来增加上边距，使按钮往下移动
+        avatar_buttons_layout.addSpacing(40)
+        
         # 创建上传头像按钮
         upload_avatar_button = QPushButton("上传头像")
         upload_avatar_button.setFixedSize(120, 40)
@@ -198,6 +204,9 @@ class ProfileDialog(QDialog):
         """)
         upload_avatar_button.clicked.connect(self.upload_avatar)
         avatar_buttons_layout.addWidget(upload_avatar_button)
+        
+        # 将头像按钮布局添加到头像布局中
+        avatar_layout.addLayout(avatar_buttons_layout)
         
         # 添加头像布局到主布局
         main_layout.addLayout(avatar_layout)
@@ -441,14 +450,8 @@ class ProfileDialog(QDialog):
         nickname = self.nickname_edit.text().strip()
         email = self.email_edit.text().strip()
         
-        # 更新用户资料
-        success = self.user_manager.update_user_profile(self.user['id'], nickname, email)
-        
-        if not success:
-            QMessageBox.warning(self, "警告", "更新个人资料失败")
-            return
-        
-        # 上传头像
+        # 上传头像（与用户资料更新分离，确保头像始终能上传）
+        avatar_updated = False
         if self.avatar_file:
             try:
                 # 上传头像到对象存储，使用avatar_前缀
@@ -461,13 +464,32 @@ class ProfileDialog(QDialog):
                     
                     if success:
                         print(f"头像URL已更新到数据库")
+                        avatar_updated = True
                     else:
                         QMessageBox.warning(self, "警告", "更新头像到数据库失败")
                 else:
-                    QMessageBox.warning(self, "警告", "头像上传失败，未获取到URL")
+                    # 检查配置是否完整
+                    tos_config = self.config_manager.get_config('storage.tos')
+                    if not tos_config or not all([tos_config.get('access_key'), tos_config.get('secret_key'), tos_config.get('bucket_name')]):
+                        QMessageBox.warning(self, "警告", "头像上传配置不完整，请在设置中检查TOS配置")
+                    else:
+                        QMessageBox.warning(self, "警告", "头像上传失败，未获取到URL")
             except Exception as e:
                 print(f"上传头像异常: {str(e)}")
-                QMessageBox.warning(self, "警告", f"上传头像失败: {str(e)}")
+                # 更详细的错误提示
+                error_msg = f"上传头像失败: {str(e)}"
+                # 检查是否是网络问题
+                if "Connection refused" in str(e) or "ConnectTimeout" in str(e):
+                    error_msg += "\n可能是网络连接问题，请检查网络连接和TOS配置。"
+                QMessageBox.warning(self, "警告", error_msg)
+        
+        # 更新用户资料
+        profile_success = self.user_manager.update_user_profile(self.user['id'], nickname, email)
+        
+        # 至少需要有一样更新成功
+        if not profile_success and not avatar_updated:
+            QMessageBox.warning(self, "警告", "更新个人资料失败")
+            return
         
         # 获取更新后的用户信息
         updated_user = self.user_manager.get_current_user()

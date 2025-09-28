@@ -12,15 +12,23 @@ class DatabaseManager:
     _instance = None
     
     @classmethod
-    def get_instance(cls):
-        """获取单例实例"""
+    def get_instance(cls, config_path=None):
+        """获取单例实例
+        
+        Args:
+            config_path: 配置文件路径，如果为None则使用默认配置
+        """
         if cls._instance is None:
-            cls._instance = DatabaseManager()
+            cls._instance = DatabaseManager(config_path=config_path)
         return cls._instance
     
-    def __init__(self):
-        """初始化数据库管理器"""
-        self.config_manager = ConfigManager()
+    def __init__(self, config_path=None):
+        """初始化数据库管理器
+        
+        Args:
+            config_path: 配置文件路径，如果为None则使用默认配置
+        """
+        self.config_manager = ConfigManager(config_path=config_path)
         self.config = self.config_manager.get_config('database.mysql')
         self.connection = None
         
@@ -198,6 +206,27 @@ class DatabaseManager:
                 
                 # 创建生成记录表（如果不存在）
                 self.create_generation_records_table()
+                
+                # 创建更新发布表
+                self.create_updates_table()
+                # 补齐更新发布表缺失列
+                self.update_updates_table_schema()
+
+                # 创建提示词表（如果不存在）
+                self.create_prompts_table()
+
+                # 当切换到一个空数据库时，自动写入默认提示词
+                try:
+                    prompts_count = self.get_prompts_count()
+                except Exception:
+                    prompts_count = 0
+                if prompts_count == 0:
+                    logger.info("检测到prompts表为空，正在写入系统默认提示词...")
+                    seeded = self.seed_default_prompts()
+                    if seeded:
+                        logger.info("默认提示词写入完成")
+                    else:
+                        logger.warning("默认提示词写入失败，请稍后手动初始化")
                 
                 logger.info("数据库表结构检查完成")
             else:
@@ -445,3 +474,249 @@ class DatabaseManager:
         except Exception as e:
             logger.error(f"添加图片上传记录失败: {str(e)}")
             return 0
+    
+    def create_prompts_table(self):
+        """创建提示词表（如果不存在）
+        
+        Returns:
+            bool: 是否创建成功
+        """
+        try:
+            sql = """
+            CREATE TABLE IF NOT EXISTS prompts (
+                id INT AUTO_INCREMENT PRIMARY KEY,
+                prompt_type VARCHAR(50) NOT NULL COMMENT '提示词类型',
+                prompt_key VARCHAR(100) NOT NULL COMMENT '提示词键名',
+                prompt_content TEXT NOT NULL COMMENT '提示词内容',
+                is_system BOOLEAN DEFAULT FALSE COMMENT '是否为系统提示词',
+                version VARCHAR(20) DEFAULT '1.0.0' COMMENT '版本号',
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+                UNIQUE KEY unique_prompt (prompt_type, prompt_key, is_system),
+                INDEX idx_prompt_type (prompt_type),
+                INDEX idx_prompt_key (prompt_key)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='AI提示词表'
+            """
+            
+            result = self.execute_update(sql)
+            if result is not None:
+                logger.info("提示词表创建成功或已存在")
+                return True
+            else:
+                logger.error("提示词表创建失败")
+                return False
+        except Exception as e:
+            logger.error(f"创建提示词表失败: {str(e)}")
+            return False
+
+    def create_updates_table(self):
+        """创建应用更新信息表（如果不存在）"""
+        try:
+            sql = """
+            CREATE TABLE IF NOT EXISTS app_updates (
+                id INT AUTO_INCREMENT PRIMARY KEY,
+                version VARCHAR(50) NOT NULL COMMENT '版本号',
+                changelog TEXT COMMENT '更新说明',
+                download_url VARCHAR(512) NOT NULL COMMENT '下载地址',
+                is_mandatory TINYINT(1) DEFAULT 0 COMMENT '是否强制更新',
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+                UNIQUE KEY uniq_version (version)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='应用更新发布表'
+            """
+            result = self.execute_update(sql)
+            return result is not None
+        except Exception as e:
+            logger.error(f"创建更新发布表失败: {str(e)}")
+            return False
+
+    def update_updates_table_schema(self):
+        """检查并为app_updates表添加缺失的更新时间列"""
+        try:
+            db_name = self.config.get('database', '')
+            check_sql = (
+                "SELECT COUNT(*) AS cnt FROM information_schema.COLUMNS "
+                "WHERE TABLE_SCHEMA=%s AND TABLE_NAME='app_updates' AND COLUMN_NAME='updated_at'"
+            )
+            res = self.execute_query(check_sql, (db_name,))
+            need_add = not res or int(res[0]['cnt']) == 0
+            if need_add:
+                alter_sql = (
+                    "ALTER TABLE app_updates "
+                    "ADD COLUMN updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP "
+                    "ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间' AFTER created_at"
+                )
+                self.execute_update(alter_sql)
+                logger.info("已为app_updates添加updated_at列")
+        except Exception as e:
+            logger.error(f"更新app_updates表结构失败: {str(e)}")
+
+    def get_latest_update(self):
+        """获取最新一条更新信息"""
+        try:
+            sql = """
+            SELECT version, changelog, download_url, is_mandatory, created_at
+            FROM app_updates
+            ORDER BY created_at DESC, id DESC
+            LIMIT 1
+            """
+            rows = self.execute_query(sql)
+            return rows[0] if rows else None
+        except Exception as e:
+            logger.error(f"获取最新更新信息失败: {str(e)}")
+            return None
+
+    def save_app_update(self, version: str, changelog: str, download_url: str, is_mandatory: bool = False) -> bool:
+        """新增或更新应用发布记录
+        
+        如果相同版本已存在，则更新说明、下载地址与强制标记；否则插入新记录。
+        """
+        try:
+            # 先尝试更新
+            update_sql = (
+                "UPDATE app_updates SET changelog=%s, download_url=%s, is_mandatory=%s, updated_at=CURRENT_TIMESTAMP "
+                "WHERE version=%s"
+            )
+            affected = self.execute_update(update_sql, (changelog, download_url, 1 if is_mandatory else 0, version))
+            if affected and affected > 0:
+                return True
+            # 不存在则插入
+            insert_sql = (
+                "INSERT INTO app_updates(version, changelog, download_url, is_mandatory) VALUES(%s,%s,%s,%s)"
+            )
+            res = self.execute_insert(insert_sql, (version, changelog, download_url, 1 if is_mandatory else 0))
+            return res is not None
+        except Exception as e:
+            logger.error(f"保存应用更新失败: {str(e)}")
+            return False
+
+    def get_prompts_count(self) -> int:
+        """获取prompts表记录数量"""
+        try:
+            sql = "SELECT COUNT(*) AS cnt FROM prompts"
+            res = self.execute_query(sql)
+            return int(res[0]['cnt']) if res else 0
+        except Exception as e:
+            logger.error(f"获取prompts数量失败: {str(e)}")
+            return 0
+    
+    def get_all_prompts(self):
+        """获取所有提示词
+        
+        Returns:
+            list: 提示词列表
+        """
+        try:
+            sql = """
+            SELECT prompt_type, prompt_key, prompt_content, is_system, version
+            FROM prompts
+            ORDER BY prompt_type, prompt_key, is_system
+            """
+            result = self.execute_query(sql)
+            return result if result else []
+        except Exception as e:
+            logger.error(f"获取提示词失败: {str(e)}")
+            return []
+
+    def seed_default_prompts(self) -> bool:
+        """写入内置的默认提示词到数据库（仅在prompts表为空时调用）"""
+        try:
+            # 延迟导入以避免循环依赖
+            from ..data.prompts import (
+                OPTIMIZE_PROMPT_SYSTEM,
+                CREATIVE_IDEAS_SYSTEM,
+                IMAGE_BASED_IDEAS_SYSTEM_SINGLE,
+                IMAGE_BASED_IDEAS_SYSTEM_MULTIPLE,
+                ECOMMERCE_IMAGE_SYSTEM,
+                TRANSLATION_SYSTEM,
+                USER_PROMPTS,
+                ECOMMERCE_IMAGE_TYPES
+            )
+
+            system_prompts = {
+                'optimize': OPTIMIZE_PROMPT_SYSTEM,
+                'creative': CREATIVE_IDEAS_SYSTEM,
+                'image_single': IMAGE_BASED_IDEAS_SYSTEM_SINGLE,
+                'image_multiple': IMAGE_BASED_IDEAS_SYSTEM_MULTIPLE,
+                'ecommerce': ECOMMERCE_IMAGE_SYSTEM,
+                'translation': TRANSLATION_SYSTEM
+            }
+
+            ok = True
+            for ptype, content in system_prompts.items():
+                ok = ok and self.save_prompt(ptype, 'system', content, True, '1.0.0')
+
+            for key, content in USER_PROMPTS.items():
+                ok = ok and self.save_prompt('user', key, content, False, '1.0.0')
+
+            for type_name, desc in ECOMMERCE_IMAGE_TYPES.items():
+                ok = ok and self.save_prompt('ecommerce_types', type_name, desc, False, '1.0.0')
+
+            return ok
+        except Exception as e:
+            logger.error(f"写入默认提示词失败: {str(e)}")
+            return False
+    
+    def save_prompt(self, prompt_type, prompt_key, prompt_content, is_system=False, version='1.0.0'):
+        """保存或更新提示词
+        
+        Args:
+            prompt_type: 提示词类型
+            prompt_key: 提示词键名
+            prompt_content: 提示词内容
+            is_system: 是否为系统提示词
+            version: 版本号
+            
+        Returns:
+            bool: 是否保存成功
+        """
+        try:
+            # 先检查是否存在
+            check_sql = """
+            SELECT id FROM prompts 
+            WHERE prompt_type = %s AND prompt_key = %s AND is_system = %s
+            """
+            existing = self.execute_query(check_sql, (prompt_type, prompt_key, is_system))
+            
+            if existing:
+                # 更新现有记录
+                update_sql = """
+                UPDATE prompts 
+                SET prompt_content = %s, version = %s, updated_at = CURRENT_TIMESTAMP
+                WHERE prompt_type = %s AND prompt_key = %s AND is_system = %s
+                """
+                result = self.execute_update(update_sql, (prompt_content, version, prompt_type, prompt_key, is_system))
+            else:
+                # 插入新记录
+                insert_sql = """
+                INSERT INTO prompts (prompt_type, prompt_key, prompt_content, is_system, version)
+                VALUES (%s, %s, %s, %s, %s)
+                """
+                result = self.execute_insert(insert_sql, (prompt_type, prompt_key, prompt_content, is_system, version))
+            
+            return result is not None
+        except Exception as e:
+            logger.error(f"保存提示词失败: {str(e)}")
+            return False
+    
+    def delete_prompt(self, prompt_type, prompt_key, is_system=False):
+        """删除提示词
+        
+        Args:
+            prompt_type: 提示词类型
+            prompt_key: 提示词键名
+            is_system: 是否为系统提示词
+            
+        Returns:
+            bool: 是否删除成功
+        """
+        try:
+            sql = """
+            DELETE FROM prompts 
+            WHERE prompt_type = %s AND prompt_key = %s AND is_system = %s
+            """
+            result = self.execute_update(sql, (prompt_type, prompt_key, is_system))
+            return result is not None
+        except Exception as e:
+            logger.error(f"删除提示词失败: {str(e)}")
+            return False

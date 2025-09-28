@@ -5,6 +5,7 @@ from PyQt6.QtWidgets import (
 from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtGui import QIcon, QPixmap, QFont, QCursor, QAction, QPainter, QBrush, QPen, QColor, QPainterPath
 from ..core.user_manager import UserManager
+ 
 
 class UserInfoWidget(QWidget):
     """用户信息显示组件，显示在主窗口右上角"""
@@ -24,6 +25,7 @@ class UserInfoWidget(QWidget):
         
         # 初始化用户管理器
         self.user_manager = UserManager.get_instance()
+        
         
         # 创建界面
         self.init_ui()
@@ -53,13 +55,15 @@ class UserInfoWidget(QWidget):
         self.avatar_label.setFixedSize(24, 24)
         self.avatar_label.setStyleSheet("""
             QLabel {
-                background-color: #F5F5F5;
-                border: 1px solid #BDBDBD;
+                background-color: transparent;
+                border: none;
                 border-radius: 12px;
             }
         """)
         self.avatar_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         user_top_layout.addWidget(self.avatar_label)
+
+        # 头像点击仅打开个人资料，由主窗口处理 profile_clicked
         
         # 创建用户名标签
         self.username_label = QLabel("未登录")
@@ -67,10 +71,13 @@ class UserInfoWidget(QWidget):
             QLabel {
                 color: #424242;
                 font-size: 13px;
+                font-weight: bold;
             }
         """)
         user_top_layout.addWidget(self.username_label)
         
+        # 保持顶部布局简洁，不在此处放上传按钮
+
         # 添加用户顶部布局到用户信息布局
         self.user_layout.addLayout(user_top_layout)
         
@@ -205,6 +212,65 @@ class UserInfoWidget(QWidget):
             self.avatar_label.setText("")
             self.count_label.setText("已生成: 0张")
             self.credits_label.setText("剩余: 0次")
+        
+        # 应用主题
+        self.apply_theme()
+
+    
+    def apply_theme(self, theme='light'):
+        """应用主题"""
+        if theme == 'dark':
+            # 暗色主题
+            self.username_label.setStyleSheet("""
+                QLabel {
+                    color: #FFFFFF;
+                    font-size: 13px;
+                    font-weight: bold;
+                }
+            """)
+            # 其他组件也适应暗色，但这里主要用户名和头像背景已透明
+        else:
+            # 浅色主题
+            self.username_label.setStyleSheet("""
+                QLabel {
+                    color: #424242;
+                    font-size: 13px;
+                    font-weight: bold;
+                }
+            """)
+        
+        # 更新计数标签颜色适应主题
+        if theme == 'dark':
+            self.count_label.setStyleSheet("""
+                QLabel {
+                    color: #FF9800;
+                    font-size: 11px;
+                    font-weight: bold;
+                }
+            """)
+            self.credits_label.setStyleSheet("""
+                QLabel {
+                    color: #4CAF50;
+                    font-size: 11px;
+                    font-weight: bold;
+                }
+            """)
+        else:
+            self.count_label.setStyleSheet("""
+                QLabel {
+                    color: #FF9800;
+                    font-size: 11px;
+                    font-weight: bold;
+                }
+            """)
+            self.credits_label.setStyleSheet("""
+                QLabel {
+                    color: #4CAF50;
+                    font-size: 11px;
+                    font-weight: bold;
+                }
+            """)
+        
     
     def mousePressEvent(self, event):
         """鼠标按下事件
@@ -213,13 +279,13 @@ class UserInfoWidget(QWidget):
             event: 事件对象
         """
         if event.button() == Qt.MouseButton.LeftButton:
-            # 左键点击
+            # 左键点击（非头像处）
             if self.user_manager.is_logged_in():
-                # 已登录，显示个人资料
                 self.profile_clicked.emit()
             else:
-                # 未登录，显示登录对话框
                 self.login_clicked.emit()
+    
+    
     
     def show_context_menu(self, pos):
         """显示上下文菜单
